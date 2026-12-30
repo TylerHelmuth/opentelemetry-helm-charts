@@ -1,0 +1,197 @@
+suite: presets.kubernetesObjects
+templates:
+  - templates/configmap.yaml
+  - templates/configmap-agent.yaml
+  - templates/clusterrole.yaml
+set:
+  mode: deployment
+  presets.kubernetesObjects:
+    enabled: true
+    core:
+      enabled: false
+    rbac:
+      enabled: false
+    storage:
+      enabled: false
+    networking:
+      enabled: false
+    autoscaling:
+      enabled: false
+    apiExtensions:
+      enabled: false
+tests:
+  - it: collects only the enabled groups
+    template: templates/configmap.yaml
+    asserts:
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects
+          value:
+            objects:
+              - name: poddisruptionbudgets
+                mode: pull
+                group: policy
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: service.pipelines.logs.receivers
+          value:
+            - otlp
+            - k8sobjects
+
+  - it: also watches objects when watch is enabled
+    template: templates/configmap.yaml
+    set:
+      presets.kubernetesObjects.watch: true
+    asserts:
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects.objects
+          value:
+            - name: poddisruptionbudgets
+              mode: pull
+              group: policy
+            - name: poddisruptionbudgets
+              mode: watch
+              group: policy
+
+  - it: adds user objects to the preset objects
+    template: templates/configmap.yaml
+    set:
+      config.receivers.k8sobjects:
+        auth_type: kubeConfig
+        objects:
+          - name: widgets
+            mode: pull
+            group: example.com
+    asserts:
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects
+          value:
+            auth_type: kubeConfig
+            objects:
+              - name: poddisruptionbudgets
+                mode: pull
+                group: policy
+              - name: widgets
+                mode: pull
+                group: example.com
+
+  - it: keeps the preset settings when the user's component is empty
+    template: templates/configmap.yaml
+    set:
+      config.receivers.k8sobjects: null
+    asserts:
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects.objects
+          value:
+            - name: poddisruptionbudgets
+              mode: pull
+              group: policy
+
+  - it: shares the receiver with the kubernetesEvents preset
+    template: templates/configmap.yaml
+    set:
+      presets.kubernetesEvents.enabled: true
+    asserts:
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects.objects
+          value:
+            - name: poddisruptionbudgets
+              mode: pull
+              group: policy
+            - name: events
+              mode: watch
+              group: events.k8s.io
+              exclude_watch_type:
+                - DELETED
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: service.pipelines.logs.receivers
+          value:
+            - otlp
+            - k8sobjects
+
+  - it: does not use leader election in deployment mode
+    asserts:
+      - notExists:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects.k8s_leader_elector
+        template: templates/configmap.yaml
+      - notContains: &leases
+          path: rules
+          content:
+            apiGroups:
+              - coordination.k8s.io
+            resources:
+              - leases
+          any: true
+        template: templates/clusterrole.yaml
+
+  - it: uses leader election in daemonset mode
+    set:
+      mode: daemonset
+      config:
+        extensions:
+          pprof: {}
+        service:
+          extensions:
+            - health_check
+            - pprof
+    asserts:
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects.k8s_leader_elector
+          value: k8s_leader_elector/k8s_objects
+        template: templates/configmap-agent.yaml
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: extensions["k8s_leader_elector/k8s_objects"]
+          value:
+            auth_type: serviceAccount
+            lease_name: k8s.objects.receiver.opentelemetry.io
+            lease_namespace: NAMESPACE
+        template: templates/configmap-agent.yaml
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: service.extensions
+          value:
+            - health_check
+            - pprof
+            - k8s_leader_elector/k8s_objects
+        template: templates/configmap-agent.yaml
+      - contains: *leases
+        template: templates/clusterrole.yaml
+
+  - it: does not use leader election in daemonset mode when disabled
+    set:
+      mode: daemonset
+      presets.kubernetesObjects.disableLeaderElection: true
+    asserts:
+      - notExists:
+          path: data.relay
+          parse: yaml
+          innerPath: receivers.k8sobjects.k8s_leader_elector
+        template: templates/configmap-agent.yaml
+      - equal:
+          path: data.relay
+          parse: yaml
+          innerPath: service.extensions
+          value:
+            - health_check
+        template: templates/configmap-agent.yaml
+      - notContains: *leases
+        template: templates/clusterrole.yaml
